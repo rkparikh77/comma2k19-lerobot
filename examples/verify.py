@@ -1,6 +1,8 @@
 """Load a converted dataset back with LeRobotDataset and print the numbers used in the README and card.
 
-    python examples/verify.py <dataset folder>
+    python examples/verify.py <dataset folder> [<source segments folder>]
+
+With the source folder it also compares decoded video frames with the source frames.npy.
 """
 import json
 import subprocess
@@ -33,15 +35,52 @@ print("segments per chunk:", sorted({int(c): sum(n[1] == c for n in names) for c
 print(f"drive ids: {len({e['drive_id'] for e in sp['episodes']})}, (device, start time) pairs ignoring the chunk: "
       f"{len({(n[2], n[3]) for n in names})}, recording devices: {len({n[2] for n in names})}")
 print("episodes with a camera frame gap (a step longer than 0.11 s):", sum(e["max_step_s"] > 0.11 for e in sp["episodes"]))
+day = lambda e: (e["segment"].split("_")[2], e["segment"].split("_")[3][:10])           # device id, calendar day
+train_days = {day(e) for e in sp["episodes"] if e["split"] == "train"}
+for s in ("val", "test"):
+    d = {e["drive_id"]: day(e) in train_days for e in sp["episodes"] if e["split"] == s}
+    print(f"{s} drives recorded by the same device on the same day as a train drive: {sum(d.values())} of {len(d)}")
+yaw_by_device = {}
+for e in sp["episodes"]:
+    yaw_by_device.setdefault(e["segment"].split("_")[2], []).append(e["camera_yaw_deg"])
+for dev, y in sorted(yaw_by_device.items()):
+    print(f"camera_yaw_deg, device {dev}: {len(y)} episodes, mean {np.mean(y):.2f}, min {np.min(y):.2f}, max {np.max(y):.2f}")
 
 t = time.time()
 item = ds[len(ds) // 2]
 print(f"one frame decoded in {time.time() - t:.2f} s:", {k: tuple(v.shape) for k, v in item.items() if hasattr(v, "shape")})
-table = ds.hf_dataset.select_columns(["observation.state", "action", "log_time_s", "episode_index"]).with_format("numpy")[:]
+table = ds.hf_dataset.select_columns(["observation.state", "action", "log_time_s", "dt_s", "episode_index"]).with_format("numpy")[:]
 state, action, log_t, ep = table["observation.state"], table["action"], table["log_time_s"].reshape(-1), table["episode_index"]
-dt = np.diff(log_t, append=np.nan)
-ok = (np.diff(ep, append=-1) == 0) & (np.abs(dt - 0.1) < 0.01)          # steps of 0.1 s inside an episode
+dt = table["dt_s"].reshape(-1)
+same = np.diff(ep, append=-1) == 0                                       # this row and the next are one episode
+assert np.allclose(np.diff(log_t, append=np.nan)[same], dt[same], atol=2e-3)   # dt_s is the time to the next frame
+long = dt > 0.11
+moving = state[:, 0] > 1                                                 # the speed ratios below need speed > 0
+print(f"steps longer than 0.11 s: {long.sum()} of {len(dt)} ({100 * long.mean():.2f}%), "
+      + ", ".join(f"{n} of {v:.2f} s" for v, n in zip(*np.unique(dt[long].round(2), return_counts=True))))
+print(f"forward / dt_s vs CAN speed on the long steps: median ratio {np.median(action[long & moving, 0] / dt[long & moving] / state[long & moving, 0]):.3f}")
+ok = ~long & moving
 print(f"speed m/s: mean {state[:, 0].mean():.1f}, min {state[:, 0].min():.1f}, max {state[:, 0].max():.1f}")
 print(f"action mean (forward m, right m, yaw rad): {action.astype(float).mean(0).round(4).tolist()}, std {action.astype(float).std(0).round(4).tolist()}")
 print(f"forward / 0.1 s vs CAN speed: median ratio {np.median(action[ok, 0] / 0.1 / state[ok, 0]):.3f}")
+print(f"direction of travel in the camera frame, atan2(mean right, mean forward): "
+      f"{np.degrees(np.arctan2(action[:, 1].mean(), action[:, 0].mean())):.2f} deg")
 print(f"correlation of steering angle (right-positive) with yaw: {np.corrcoef(state[:, 1], action[:, 2])[0, 1]:.3f}")
+r = np.array([np.corrcoef(state[ep == e, 1], action[ep == e, 2] / dt[ep == e])[0, 1] for e in np.unique(ep)])
+print(f"the same per episode, with yaw rate: median {np.median(r):.3f}, min {r.min():.3f}, positive in {(r > 0).sum()} of {len(r)}")
+for name, m in (("steering right of +5 deg", state[:, 1] > 5), ("steering left of -5 deg", state[:, 1] < -5)):
+    print(f"{name}: {m.sum()} frames, mean yaw {action[m, 2].mean():+.4f} rad per step")
+
+if len(sys.argv) > 2:                                                    # decoded video against the source frames
+    seg = {e["episode_index"]: e["segment"] for e in sp["episodes"]}
+    psnr, stale = [], []
+    for i in np.random.default_rng(0).choice(len(ds), 500, replace=False):
+        item = ds[int(i)]
+        k, src = int(item["frame_index"]), np.load(Path(sys.argv[2]) / seg[int(item["episode_index"])] / "frames.npy", mmap_mode="r")
+        got = item["observation.images.front"].permute(1, 2, 0).numpy() * 255
+        mse = lambda a: ((a.astype(float) - got) ** 2).mean()
+        psnr.append(10 * np.log10(255 ** 2 / mse(src[k])))
+        if k and float(item["observation.state"][0]) > 1:                # moving, and there is a frame before
+            stale.append(mse(src[k - 1]) < mse(src[k]))
+    print(f"video vs source frames.npy, 500 random frames: PSNR mean {np.mean(psnr):.1f} dB, min {np.min(psnr):.1f} dB; "
+          f"closer to the previous source frame than to its own: {sum(stale)} of {len(stale)}")

@@ -5,7 +5,7 @@ import numpy as np
 import pytest
 from leakage_check import group_overlap
 
-from comma2k19_lerobot import ACTION, IMAGE, LOG_TIME, STATE, assign_splits, convert, drive_id, ego_motion
+from comma2k19_lerobot import ACTION, DT, IMAGE, LOG_TIME, STATE, assign_splits, convert, drive_id, ego_motion
 from comma2k19_lerobot.cli import main
 
 N, H, W, STRIDE = 12, 48, 64, 2           # 12 camera frames kept -> 11 dataset frames per episode
@@ -25,9 +25,10 @@ def quat_mul(a, b):
                      w1 * y2 - x1 * z2 + y1 * w2 + z1 * x2, w1 * z2 + x1 * y2 - y1 * x2 + z1 * w2])
 
 
-def make_segment(d, t0=100.0):
+def make_segment(d, t0=100.0, dropped=()):
     """Car starts at an arbitrary ECEF pose and repeats STEP in its own frame. Log entries between
-    kept frames hold garbage poses, so the test fails if the converter ignores the stride."""
+    kept frames hold garbage poses, so the test fails if the converter ignores the stride.
+    `dropped`: log indices before which the camera lost one frame (the log time jumps by 0.05 s more)."""
     d.mkdir(parents=True)
     q0 = np.array([0.5, 0.5, 0.5, 0.5])                                 # 120 deg about (1, 1, 1): x->y, y->z, z->x
     R0 = np.array([[0.0, 0, 1], [1, 0, 0], [0, 1, 0]])
@@ -38,7 +39,7 @@ def make_segment(d, t0=100.0):
         pos[k * STRIDE] = R0 @ p + [-2.7e6, -4.2e6, 3.8e6]
         ori[k * STRIDE] = quat_mul(q0, [np.cos(th / 2), 0, 0, np.sin(th / 2)])   # yaw about z (down)
         p, th = p + rot_z(th) @ [f, r, 0], th + yaw
-    frame_t = t0 + 0.05 * np.arange(N * STRIDE)
+    frame_t = t0 + 0.05 * (np.arange(N * STRIDE) + sum(np.arange(N * STRIDE) >= g for g in dropped))
     can_t = t0 + np.linspace(-0.1, 2.0, 50)
     yy, xx = np.mgrid[0:H, 0:W]
     frames = np.stack([np.stack([xx * 3 + 4 * k, yy * 4, xx + yy + 50], -1) for k in range(N)]).astype(np.uint8)
@@ -94,6 +95,7 @@ def test_action_state_and_time_match_hand_computed(converted):
         np.testing.assert_allclose(item[ACTION].numpy(), STEP, atol=1e-5)
         np.testing.assert_allclose(item[STATE].numpy(), [5 + 2 * 0.1 * k, -10 * 0.1 * k], atol=1e-4)
         np.testing.assert_allclose(item[LOG_TIME].numpy(), [0.1 * k], atol=1e-5)
+        np.testing.assert_allclose(item[DT].numpy(), [0.1], atol=1e-5)
         np.testing.assert_allclose(float(item["timestamp"]), 0.1 * k, atol=1e-5)
 
 
@@ -106,6 +108,38 @@ def test_video_frames_match_source(converted):
         got = ds[start + k][IMAGE].permute(1, 2, 0).numpy() * 255
         assert np.abs(got - frames[k]).mean() < 6                       # lossy AV1; a shift of one frame would be 4
         assert np.abs(got - frames[k]).mean() < np.abs(got - frames[k + 1]).mean()
+        if k:                                                           # also on odd k: not a copy of the frame before
+            assert np.abs(got - frames[k]).mean() < np.abs(got - frames[k - 1]).mean()
+    info = json.loads((out / "meta" / "info.json").read_text())["features"][IMAGE]["info"]
+    assert info["video.g"] == 1                                         # every frame is a keyframe
+
+
+def test_dropped_camera_frames_give_longer_dt_not_shifted_data(tmp_path):
+    """One camera frame lost before log index 5 and one before 14: kept steps 2 and 6 take 0.15 s.
+    dt_s and log_time_s must show it, and every step must still pair pose i with pose i + stride."""
+    from lerobot.datasets import LeRobotDataset
+    make_segment(tmp_path / "src" / SEGMENTS[0], dropped=(5, 14))
+    convert(tmp_path / "src", tmp_path / "out")
+    ds = LeRobotDataset("comma2k19-lerobot", root=tmp_path / "out", video_backend="pyav")
+    rows = ds.hf_dataset.with_format("numpy")[:]
+    dt = np.full(N - 1, 0.1)
+    dt[[2, 6]] = 0.15
+    np.testing.assert_allclose(rows[DT].reshape(-1), dt, atol=1e-5)
+    np.testing.assert_allclose(rows[LOG_TIME].reshape(-1), np.concatenate([[0], np.cumsum(dt)[:-1]]), atol=1e-5)
+    np.testing.assert_allclose(rows[ACTION], np.tile(STEP, (N - 1, 1)), atol=1e-5)
+    np.testing.assert_allclose(rows["timestamp"].reshape(-1), 0.1 * np.arange(N - 1), atol=1e-5)   # nominal, not real
+    ep = json.loads((tmp_path / "out" / "meta" / "splits.json").read_text())["episodes"][0]
+    assert ep["long_steps"] == 2 and ep["max_step_s"] == pytest.approx(0.15, abs=1e-4)
+
+
+def test_camera_yaw_is_reported_not_removed(converted):
+    """STEP moves 0.2 m right per 1.5 m forward: the camera points atan2(0.2, 1.5) left of the direction
+    of travel. The action keeps that offset (asserted above); the angle goes into the metadata."""
+    ds, _, out, _ = converted
+    want = np.degrees(np.arctan2(STEP[1], STEP[0]))
+    for e in json.loads((out / "meta" / "splits.json").read_text())["episodes"]:
+        assert e["camera_yaw_deg"] == pytest.approx(want, abs=1e-2)
+        assert ds.meta.episodes[e["episode_index"]]["camera_yaw_deg"] == pytest.approx(want, abs=1e-2)
 
 
 def test_no_drive_in_two_splits(converted):

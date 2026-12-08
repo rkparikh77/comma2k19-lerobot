@@ -5,7 +5,8 @@ Input: one folder per 1-minute segment, named `<chunk>_<dongle>_<drive start tim
   log.npz     frame_t (s), pos (ECEF m) and ori (quaternion [w, x, y, z], device frame -> ECEF) for
               every 20 fps camera frame; CAN speed (m/s) and steering angle (deg, left-positive)
               with their own timestamps; stride.
-The device frame is x forward, y right, z down.
+The device (camera) frame is x forward, y right, z down. It is the frame of the windshield-mounted
+camera, not of the car body: see `camera_yaw_deg` in `load_segment`.
 """
 from __future__ import annotations
 
@@ -18,7 +19,7 @@ import numpy as np
 
 __version__ = "0.1.0"
 CAMERA_FPS = 20                                   # comma2k19 road camera
-IMAGE, STATE, ACTION, LOG_TIME = "observation.images.front", "observation.state", "action", "log_time_s"
+IMAGE, STATE, ACTION, LOG_TIME, DT = "observation.images.front", "observation.state", "action", "log_time_s", "dt_s"
 SPLITS = ("train", "val", "test")
 
 
@@ -57,7 +58,9 @@ def ego_motion(pos, ori, i, j):
 
 
 def load_segment(seg_dir) -> dict:
-    """Frames, state, action and log time for every frame that has a next frame."""
+    """Frames, state, action, log time and time to the next frame for every frame that has a next frame.
+    `camera_yaw_deg` is the median direction of travel in the camera frame, atan2(right, forward) in
+    degrees over steps longer than 1 m: about 0 for a camera that points where the car goes."""
     frames = np.load(os.path.join(seg_dir, "frames.npy"), mmap_mode="r")
     z = np.load(os.path.join(seg_dir, "log.npz"))
     stride, t = int(z["stride"]), z["frame_t"]
@@ -67,18 +70,24 @@ def load_segment(seg_dir) -> dict:
         raise ValueError(f"{seg_dir}: pose has NaN or inf")
     state = np.stack([np.interp(t[i], z["speed_t"], z["speed"].reshape(-1)),
                       -np.interp(t[i], z["steer_t"], z["steer"].reshape(-1))], -1)   # CAN is left-positive
-    return {"frames": frames[:len(i)], "state": state.astype(np.float32),
-            "action": ego_motion(z["pos"], z["ori"], i, i + stride).astype(np.float32),
-            "log_time": (t[i] - t[0]).astype(np.float32), "fps": CAMERA_FPS // stride,
-            "max_step_s": float(np.diff(t[np.append(i, i[-1] + stride)]).max()),
+    action, dt = ego_motion(z["pos"], z["ori"], i, i + stride), t[i + stride] - t[i]
+    moving = action[:, 0] > 1.0
+    return {"frames": frames[:len(i)], "state": state.astype(np.float32), "action": action.astype(np.float32),
+            "log_time": (t[i] - t[0]).astype(np.float32), "dt": dt.astype(np.float32), "fps": CAMERA_FPS // stride,
+            "max_step_s": float(dt.max()), "long_steps": int((dt > 1.1 * stride / CAMERA_FPS).sum()),
+            "camera_yaw_deg": float(np.degrees(np.median(np.arctan2(action[moving, 1], action[moving, 0])))) if moving.any() else None,
             "source": str(z["source"]) if "source" in z else ""}
 
 
 def convert(src, out, max_segments: int | None = None, seed: int = 0, repo_id: str = "comma2k19-lerobot") -> dict:
     """Write one episode per segment folder in `src` to a new LeRobotDataset at `out`.
-    Episodes are ordered train, val, test so the splits are contiguous episode ranges in meta/info.json."""
+    Episodes are ordered train, val, test so the splits are contiguous episode ranges in meta/info.json.
+    The video is AV1 with every frame a keyframe (g=1). With lerobot's default (g=2) every second frame
+    is predicted from the one before, and at 160 x 120 about 1 in 10 of those came out closer to the
+    previous source frame than to its own."""
     import pyarrow as pa
     import pyarrow.parquet as pq
+    from lerobot.configs.video import RGBEncoderConfig
     from lerobot.datasets import LeRobotDataset
 
     out = Path(out)
@@ -96,8 +105,10 @@ def convert(src, out, max_segments: int | None = None, seed: int = 0, repo_id: s
         STATE: {"dtype": "float32", "shape": (2,), "names": ["speed_m_s", "steering_angle_deg"]},
         ACTION: {"dtype": "float32", "shape": (3,), "names": ["forward_m", "right_m", "yaw_rad"]},
         LOG_TIME: {"dtype": "float32", "shape": (1,), "names": None},
+        DT: {"dtype": "float32", "shape": (1,), "names": None},
     }
-    ds = LeRobotDataset.create(repo_id, fps=first["fps"], features=features, root=out, robot_type="car")
+    ds = LeRobotDataset.create(repo_id, fps=first["fps"], features=features, root=out, robot_type="car",
+                               rgb_encoder=RGBEncoderConfig(g=1))
     start, episodes = time.time(), []
     for ep, s in enumerate(segs):
         seg = load_segment(os.path.join(src, s))
@@ -105,10 +116,12 @@ def convert(src, out, max_segments: int | None = None, seed: int = 0, repo_id: s
             raise ValueError(f"{s}: fps or image size differs from the first segment")
         for k in range(len(seg["frames"])):
             ds.add_frame({"task": "drive", IMAGE: np.asarray(seg["frames"][k]), STATE: seg["state"][k],
-                          ACTION: seg["action"][k], LOG_TIME: seg["log_time"][k:k + 1]})
+                          ACTION: seg["action"][k], LOG_TIME: seg["log_time"][k:k + 1], DT: seg["dt"][k:k + 1]})
         ds.save_episode()
         episodes.append({"episode_index": ep, "segment": s, "drive_id": drive_id(s), "split": split_of[drive_id(s)],
-                         "source": seg["source"], "frames": len(seg["frames"]), "max_step_s": round(seg["max_step_s"], 4)})
+                         "source": seg["source"], "frames": len(seg["frames"]), "max_step_s": round(seg["max_step_s"], 4),
+                         "long_steps": seg["long_steps"],
+                         "camera_yaw_deg": None if seg["camera_yaw_deg"] is None else round(seg["camera_yaw_deg"], 3)})
     ds.finalize()
     seconds = time.time() - start
 
@@ -123,7 +136,7 @@ def convert(src, out, max_segments: int | None = None, seed: int = 0, repo_id: s
     by_ep = {e["episode_index"]: e for e in episodes}
     for f in sorted((out / "meta" / "episodes").rglob("*.parquet")):
         table = pq.read_table(f)
-        for col in ("segment", "drive_id", "split"):
+        for col in ("segment", "drive_id", "split", "camera_yaw_deg", "long_steps"):
             table = table.append_column(col, pa.array([by_ep[e][col] for e in table["episode_index"].to_pylist()]))
         pq.write_table(table, f)
     summary = {"seed": seed, "method": "drives shuffled with numpy default_rng(seed); 10% test, 10% val, rest train",
