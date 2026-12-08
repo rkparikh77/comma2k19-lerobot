@@ -6,7 +6,7 @@ This is an unofficial conversion tool. It is not made or endorsed by comma.ai or
 
 ## Example
 
-Converting 200 preprocessed segments on an Apple Silicon laptop (CPU video encoding):
+Converting 200 preprocessed segments on an Apple Silicon Mac (CPU video encoding):
 
 ```
 $ comma2k19-lerobot convert --src ml-data/comma2k19/train --out ml-data/comma2k19-lerobot
@@ -35,7 +35,7 @@ forward / 0.1 s vs CAN speed: median ratio 0.991
 correlation of steering angle (right-positive) with yaw: 0.783
 ```
 
-(Output shortened: the first command is printed here with the three dicts on one line each, and three lines of the second are left out.) A 5-segment run (`--max-segments 5`) took 3.9 s for 2,900 frames and wrote 2.7 MB.
+(Output shortened: the dicts of the first command are put on one line each, and some lines of the second are left out.) A 5-segment run (`--max-segments 5`) took 3.9 s for 2,900 frames and wrote 2.7 MB.
 
 ## Install
 
@@ -82,7 +82,7 @@ val = LeRobotDataset("comma2k19-lerobot", root="ml-data/comma2k19-lerobot",
 | `observation.images.front` | (3, H, W) | Road camera, stored as AV1 video. |
 | `observation.state` | (2,) | Speed in m/s; steering wheel angle in degrees, positive = right. |
 | `action` | (3,) | Motion to the next frame in the camera frame at this frame: forward m, right m, yaw rad (positive = turning right). |
-| `log_time_s` | (1,) | Seconds since the segment's first frame, from the log. |
+| `log_time_s` | scalar | Seconds since the segment's first frame, from the log. |
 
 Splits are written to `meta/info.json` (`splits`, as episode ranges), to `meta/splits.json` (drive to split, plus segment, drive id and split for every episode) and as `segment`, `drive_id` and `split` columns in the episode table, which is what `episode_filter` reads.
 
@@ -120,7 +120,7 @@ The tests build four tiny fake segments (three drives) with a known motion per s
 
 - The converter reads the preprocessed `frames.npy` / `log.npz` format above, not the raw comma2k19 chunks.
 - Only the features listed above are converted. Raw GNSS, IMU, radar and the other CAN signals are not.
-- Timestamps assume a constant frame rate. Where the camera dropped a frame, a step is longer than the others; `log_time_s` has the real time.
+- Timestamps assume a constant frame rate. Where the camera dropped a frame, a step is longer than the others; `log_time_s` has the actual time.
 - Actions are the measured motion of the camera, not commands sent to the car.
 - Tested on macOS (Apple Silicon) with `lerobot` 0.7.0 and Python 3.12. The CI workflow for Linux has not been run yet.
 - See [DATASET_CARD.md](https://github.com/rkparikh77/comma2k19-lerobot/blob/main/DATASET_CARD.md) for the limits of the converted 200-segment dataset.

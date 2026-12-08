@@ -54,7 +54,7 @@ def converted(tmp_path_factory):
     root = tmp_path_factory.mktemp("c2k")
     frames = [make_segment(root / "src" / s) for s in SEGMENTS][0]
     summary = convert(root / "src", root / "out")
-    return LeRobotDataset("comma2k19-lerobot", root=root / "out"), summary, root / "out", frames
+    return LeRobotDataset("comma2k19-lerobot", root=root / "out", video_backend="pyav"), summary, root / "out", frames
 
 
 def test_drive_id():

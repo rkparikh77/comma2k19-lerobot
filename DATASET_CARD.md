@@ -57,7 +57,7 @@ Eprint = {arXiv:1812.05752},
 | `observation.images.front` | (3, 120, 160) | Road-facing camera, RGB. |
 | `observation.state` | (2,) | `speed_m_s`: CAN vehicle speed in m/s. `steering_angle_deg`: CAN steering wheel angle in degrees, sign flipped so positive = steering right. |
 | `action` | (3,) | Motion of the camera from this frame to the next kept frame, in the camera frame at this frame: `forward_m` (metres ahead), `right_m` (metres to the right), `yaw_rad` (heading change in radians, positive = turning right). Computed from the comma2k19 pose, not from a command sent to the car. |
-| `log_time_s` | (1,) | Time of the frame in the original log, in seconds since the first frame of the segment. |
+| `log_time_s` | scalar | Time of the frame in the original log, in seconds since the first frame of the segment. |
 | `timestamp`, `frame_index`, `episode_index`, `index`, `task_index` | | Standard LeRobot columns. `timestamp` is `frame_index / 10`. |
 
 Frame conventions: the camera (device) frame is x forward, y right, z down. With pose position `p` (ECEF, metres) and rotation `R` (camera frame to ECEF), the action at frame `i` is `R_i^T (p_j - p_i)` for the forward and right parts and the z-rotation of `R_i^T R_j` for yaw, where `j` is the next kept frame.
@@ -103,5 +103,5 @@ Written and read back with `lerobot` 0.7.0.
 - Highway-heavy: one commute on one highway, mean speed 26.5 m/s. Slow segments were filtered out, so there is little stop-and-go or city driving.
 - Open-loop data: these are logs of recorded drives. A model's actions cannot change what the camera sees, so results on this data are open-loop only.
 - `action` is measured motion, not a control command, and it is the motion of the camera, which is not exactly aligned with the car: the mean `right_m` is 0.071 m per step where a perfectly aligned camera would give about 0.
-- 22 of the 200 episodes have a dropped camera frame in the original log, so a few steps span about 0.15 s where the normal step is 0.1 s. `timestamp` assumes a constant 10 fps; use `log_time_s` for the real time. `max_step_s` in `meta/splits.json` marks those episodes.
+- 22 of the 200 episodes have a dropped camera frame in the original log, so a few steps span about 0.15 s where the normal step is 0.1 s. `timestamp` assumes a constant 10 fps; use `log_time_s` for the actual time. `max_step_s` in `meta/splits.json` marks those episodes.
 - The last 0.1 s of each segment is not included (see processing step 4).

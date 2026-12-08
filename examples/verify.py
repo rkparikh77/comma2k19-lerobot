@@ -28,6 +28,10 @@ for a, b in (("train", "val"), ("train", "test"), ("val", "test")):
     shared = group_overlap(drives[a], drives[b]).shared_groups
     assert shared == [], shared
     print(f"drives shared by {a} and {b}: {len(shared)}")
+names = [e["segment"].split("_") for e in sp["episodes"]]                  # Chunk, n, device id, start time, segment number
+print("segments per chunk:", sorted({int(c): sum(n[1] == c for n in names) for c in {n[1] for n in names}}.items()))
+print(f"drive ids: {len({e['drive_id'] for e in sp['episodes']})}, (device, start time) pairs ignoring the chunk: "
+      f"{len({(n[2], n[3]) for n in names})}, recording devices: {len({n[2] for n in names})}")
 print("episodes with a camera frame gap (a step longer than 0.11 s):", sum(e["max_step_s"] > 0.11 for e in sp["episodes"]))
 
 t = time.time()
