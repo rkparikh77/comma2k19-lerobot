@@ -115,11 +115,11 @@ Nothing in this repo uploads anything. To publish a converted dataset yourself, 
 ```
 hf auth login
 cp DATASET_CARD.md ml-data/comma2k19-lerobot/README.md
-hf upload <hub-username>/comma2k19-lerobot ml-data/comma2k19-lerobot . --repo-type dataset
-hf repos tag create <hub-username>/comma2k19-lerobot v3.0 --repo-type dataset
+hf upload parikhrahil7/comma2k19-lerobot ml-data/comma2k19-lerobot . --repo-type dataset
+hf repos tag create parikhrahil7/comma2k19-lerobot v3.0 --repo-type dataset
 ```
 
-The `v3.0` tag is how `lerobot` finds the format version of a Hub dataset. Replace `<hub-username>` in the card's loading example too. These commands were not run while building this repo. `LeRobotDataset.push_to_hub()` is not used because it would replace the card with a generated one that defaults to Apache-2.0; comma2k19 is MIT.
+The `v3.0` tag is how `lerobot` finds the format version of a Hub dataset. Replace `parikhrahil7` in the card's loading example too. These commands were not run while building this repo. `LeRobotDataset.push_to_hub()` is not used because it would replace the card with a generated one that defaults to Apache-2.0; comma2k19 is MIT.
 
 ## Tests
 

@@ -107,7 +107,7 @@ The Hub dataset viewer shows all frames as one "train" table. Use the episode ra
 ```python
 from lerobot.datasets import LeRobotDataset
 
-repo = "<hub-username>/comma2k19-lerobot"
+repo = "parikhrahil7/comma2k19-lerobot"
 train = LeRobotDataset(repo, episode_filter=lambda ep: ep["split"] == "train")
 val = LeRobotDataset(repo, episode_filter=lambda ep: ep["split"] == "val")
 test = LeRobotDataset(repo, episode_filter=lambda ep: ep["split"] == "test")
