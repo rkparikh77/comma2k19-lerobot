@@ -1,0 +1,31 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "comma2k19-lerobot"
+version = "0.1.0"
+description = "Convert comma2k19 driving segments into a LeRobotDataset (v3.0) with train/val/test splits by drive."
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [{ name = "Rahil Parikh" }]
+requires-python = ">=3.12"  # lerobot 0.7 needs 3.12
+dependencies = ["numpy>=2.0", "lerobot[dataset]>=0.7,<0.8"]
+keywords = ["comma2k19", "lerobot", "driving dataset", "world model", "dataset conversion", "robotics"]
+classifiers = [
+  "Development Status :: 4 - Beta",
+  "Intended Audience :: Science/Research",
+  "Programming Language :: Python :: 3",
+  "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
+
+[project.optional-dependencies]
+test = ["pytest>=7", "leakage-check>=0.1"]
+
+[project.scripts]
+comma2k19-lerobot = "comma2k19_lerobot.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/rkparikh77/comma2k19-lerobot"
+Issues = "https://github.com/rkparikh77/comma2k19-lerobot/issues"
